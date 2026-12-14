@@ -5,6 +5,10 @@ __pycache__/
 # 运行产物
 captcha-debug*.png
 result-preview.png
+vin-result.png
+v2_stage_img.png
+vin_*.png
+v2_*.png
 stage_now.txt
 querychunk.js
 
