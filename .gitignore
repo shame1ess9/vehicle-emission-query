@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+
+# 运行产物
+captcha-debug*.png
+result-preview.png
+stage_now.txt
+querychunk.js
+
+# 数据文件（真实车牌、截图、标注表）
+*.xlsx
+*.csv
+plates*.txt
+*.zip
+
+# 训练/分析用的图片与模型（体积大，不入库）
+arithmetic_ocr/**/*.png
+arithmetic_ocr/**/*.jpg
+arithmetic_ocr/**/*.jpeg
+arithmetic_ocr/**/*.npy
+arithmetic_ocr/**/*.pt
+arithmetic_ocr/**/*.txt
+arithmetic_ocr/**/*.csv
