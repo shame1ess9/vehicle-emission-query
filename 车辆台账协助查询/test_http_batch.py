@@ -1,0 +1,139 @@
+"""命令行 HTTP 批量版的测试：只用 127.0.0.1 的模拟站和假识别器，不访问真实官网。"""
+import tempfile
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from urllib.parse import parse_qs, urlsplit
+
+from batch_http import SiteBlocked, SiteClient, run_batch
+from browser_fixture import DEMO_CAPTCHA, DEMO_RESULT, DEMO_VIN
+from test_vehicle_data import contents
+from vehicle_workbook import write_book
+
+EXPECTED = "7"
+
+
+class LoopbackHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, body: str):
+        payload = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path == "/ve/kaptcha.jpg":
+            self.send_response(200)
+            self.send_header("Set-Cookie", "JSESSIONID=test-session; Path=/ve; HttpOnly")
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(DEMO_CAPTCHA)))
+            self.end_headers()
+            self.wfile.write(DEMO_CAPTCHA)
+        elif path == "/VinXxgkTmp.jsp":
+            self._send(200, DEMO_RESULT)
+        else:
+            self._send(200, "<p>表单</p>")
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        data = parse_qs(self.rfile.read(length).decode("utf-8"))
+        self.server.posts += 1
+        self.server.cookies.append(self.headers.get("Cookie") or "")
+        if self.server.block_at is not None and self.server.posts >= self.server.block_at:
+            self._send(429, "<p>限流</p>")
+            return
+        # 会话必须来自取验证码时下发的 JSESSIONID
+        if "JSESSIONID=test-session" not in (self.headers.get("Cookie") or ""):
+            self._send(200, "<p>验证码错误</p>")
+            return
+        if (data.get("vaild") or [""])[0] != EXPECTED:
+            self._send(200, "<p>验证码错误</p>")
+            return
+        self.send_response(302)
+        self.send_header("Location", "/VinXxgkTmp.jsp?k=1")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+class HttpBatchTests(unittest.TestCase):
+    def start(self, *, block_at=None):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), LoopbackHandler)
+        server.posts, server.cookies, server.block_at = 0, [], block_at
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
+        base = f"http://127.0.0.1:{server.server_port}"
+        client = SiteClient(base + "/ve/vin/index", base + "/ve/kaptcha.jpg",
+                            allowed=lambda url: url.startswith(base), min_interval=0)
+        return base, server, client
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+        self.source = self.home / "输入.xlsx"
+        self.dest = self.home / "结果.xlsx"
+        write_book(self.source, {"Sheet1": [
+            ["车牌号", "VIN", "发动机号"], ["测试", DEMO_VIN, "0000123"],
+        ]})
+
+    def test_query_matches_and_exports(self):
+        _base, server, client = self.start()
+        path = run_batch(self.source, self.dest, self.home / "progress",
+                         solver=lambda image: EXPECTED, client=client, printer=lambda *a: None)
+        self.assertEqual(server.posts, 1)
+        self.assertIn("JSESSIONID=test-session", server.cookies[0])
+        self.assertTrue(path.is_file())
+        self.assertIn("已匹配", str(contents(path)[1]))
+        self.assertFalse((self.home / "结果-进行中.xlsx").exists())
+
+    def test_captcha_error_is_retried(self):
+        _base, server, client = self.start()
+        answers = iter(["9", EXPECTED])
+        run_batch(self.source, self.dest, self.home / "progress",
+                  solver=lambda image: next(answers), client=client, printer=lambda *a: None)
+        self.assertEqual(server.posts, 2)
+        self.assertIn("已匹配", str(contents(self.dest)[1]))
+
+    def test_rate_limit_stops_and_checkpoint_resumes(self):
+        source = self.home / "两行输入.xlsx"
+        dest = self.home / "两行结果.xlsx"
+        write_book(source, {"Sheet1": [
+            ["车牌号", "VIN", "发动机号"],
+            ["测试1", DEMO_VIN, "0000123"], ["测试2", DEMO_VIN, "0000987"],
+        ]})
+        _base, server, client = self.start(block_at=2)
+        first = run_batch(source, dest, self.home / "progress",
+                          solver=lambda image: EXPECTED, client=client, printer=lambda *a: None)
+        self.assertEqual(server.posts, 2)  # 第 1 条提交成功，第 2 条被限流
+        self.assertIn("已匹配", str(contents(first)[1]))
+        self.assertIn("未查询", str(contents(first)[2]))
+        # 重新运行同一命令：已完成的行跳过，从第 2 条续上（新模拟站不限流）
+        _base2, server2, client2 = self.start()
+        second = run_batch(source, dest, self.home / "progress",
+                           solver=lambda image: EXPECTED, client=client2, printer=lambda *a: None)
+        self.assertEqual(server2.posts, 1)  # 只查了第 2 条
+        self.assertIn("已匹配", str(contents(second)[2]))
+        self.assertEqual(second.name, "两行结果-2.xlsx")
+
+    def test_server_block_raises(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), LoopbackHandler)
+        server.posts, server.cookies, server.block_at = 0, [], 1
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
+        base = f"http://127.0.0.1:{server.server_port}"
+        client = SiteClient(base + "/ve/vin/index", base + "/ve/kaptcha.jpg",
+                            allowed=lambda url: url.startswith(base), min_interval=0)
+        with self.assertRaises(SiteBlocked):
+            client.submit(DEMO_VIN, "000123", "7")
+
+
+if __name__ == "__main__":
+    unittest.main()

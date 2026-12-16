@@ -68,6 +68,23 @@ python -m venv .venv
 - **输出 Excel**：最终结果
 - **`<输出名>-进行中.xlsx`**：运行期间的进度快照；整批正常完成后自动删除
 
+### 5. 命令行批量版（可选，不用浏览器）
+
+如果不想开浏览器窗口，可以用命令行 HTTP 版（同一个识别器、同样的 Excel 输入输出、共用断点）：
+
+```powershell
+python batch_http.py 输入.xlsx 输出.xlsx
+python batch_http.py 输入.xlsx 输出.xlsx --interval 2        # 调大请求间隔
+python batch_http.py 输入.xlsx 输出.xlsx --config captcha_config.json
+```
+
+- 流程与桌面版一致：取验证码（带 `JSESSIONID` 会话）→ Qwen 识别 → 提交 → 跟随 302 到随车清单 → 解析；
+- 必须带浏览器 User-Agent（默认已设置；用 Python 库默认 UA 会被站点 403）；
+- `--interval`：两次查询尝试之间的最小间隔（默认 1.5 秒），避免触发限流；
+- 站点回 401/403/407/429（拒绝/限流）会立即停止并保留进度，重新运行同一命令即可续跑；
+- 每行完成同样写 `<输出名>-进行中.xlsx`；断点与桌面版共用（同一原表可互相续跑）；
+- 结果 Excel 与桌面版格式完全一致（同一解析与列定义）。
+
 ---
 
 ## 三、配置说明（captcha_config.json）
