@@ -130,7 +130,8 @@ def _ask_once(img_bytes: bytes, config: CaptchaConfig):
     except CaptchaError:
         return None
     content = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", content, flags=re.S | re.I)
-    found = re.findall(r"([0-9]+\s*[+\-×x*]\s*[0-9]+)\s*=\s*(-?[0-9]+)", content)
+    # 汉字运算符（加/减/乘）也算：模型常把「×」写成「乘」，compute_answer 会统一归一化。
+    found = re.findall(r"([0-9]+\s*[+\-×x*加减乘]\s*[0-9]+)\s*=\s*(-?[0-9]+)", content)
     if not found:
         return None
     return found[-1][0].replace(" ", "")

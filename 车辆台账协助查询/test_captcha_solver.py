@@ -59,6 +59,11 @@ class CaptchaSolverTests(unittest.TestCase):
             with self.assertRaises(captcha_solver.CaptchaError):
                 captcha_solver.solve_captcha(b"img", CaptchaConfig(samples=2, parallel_samples=False))
 
+    def test_chinese_operator_in_result_line_is_accepted(self) -> None:
+        with patch("captcha_solver._chat", return_value="结果: 9乘6=54"):
+            answer = captcha_solver.solve_captcha(b"img", CaptchaConfig(samples=1, parallel_samples=False))
+        self.assertEqual(answer, "54")
+
 
 if __name__ == "__main__":
     unittest.main()
