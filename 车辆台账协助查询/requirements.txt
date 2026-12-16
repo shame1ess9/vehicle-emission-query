@@ -1,0 +1,5 @@
+# Windows x64 / CPython 3.14, source-only package.
+playwright==1.60.0
+greenlet==3.3.2
+pyee==13.0.1
+typing_extensions==4.15.0

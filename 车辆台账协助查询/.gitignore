@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+
+# 随包浏览器组件（体积大，按 README 用 requirements.txt 安装）
+browser_vendor/
+
+# 历史备份目录（本地保留，不入库）
+backup*/
+.backup*/
+
+# 运行产物
+.vehicle-*.tmp
+*-进行中.xlsx
