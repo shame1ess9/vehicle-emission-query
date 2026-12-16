@@ -26,6 +26,7 @@ import http.cookiejar
 import re
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -89,19 +90,50 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _RateGate:
+    """线程安全的滑动窗口限速：一秒内最多 permit 次查询提交。
+
+    所有并行 worker 共享同一个实例，保证“每秒最多 N 次”是对整个进程生效的全局上限，
+    而不是每个 worker 各算各的。
+    """
+
+    def __init__(self, per_second: float):
+        self._per_second = max(0.0, float(per_second))
+        self._times = deque()
+        self._lock = threading.Lock()
+
+    def set_per_second(self, value: float) -> None:
+        self._per_second = max(0.0, float(value))
+
+    def acquire(self) -> None:
+        if self._per_second <= 0:
+            return
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                while self._times and now - self._times[0] >= 1.0:
+                    self._times.popleft()
+                if len(self._times) < max(1, int(self._per_second)):
+                    self._times.append(now)
+                    return
+                wait = 1.0 - (now - self._times[0]) + 0.01
+            time.sleep(max(0.0, wait))
+
+
 class SiteClient:
     """官方查询表单的最小 HTTP 客户端：会话、验证码、提交与受控跳转。"""
 
     def __init__(self, entry_url: str = ENTRY_URL, kaptcha_url: str = KAPTCHA_URL, *,
                  allowed=_trusted, timeout: float = REQUEST_TIMEOUT,
                  min_interval: float = DEFAULT_INTERVAL,
-                 max_per_second: float = 10.0):
+                 max_per_second: float = 10.0, rate_gate: "_RateGate | None" = None):
         self.entry_url, self.kaptcha_url = entry_url, kaptcha_url
         self._allowed, self._timeout = allowed, timeout
         self._min_interval = max(0.0, float(min_interval))
         self._max_per_second = max(0.0, float(max_per_second))
+        # 全局提交限速器：同一个 run_batch 的并行 worker 共享它。
+        self._gate = rate_gate if rate_gate is not None else _RateGate(max_per_second)
         self._last_pace = 0.0
-        self._submit_times = deque()
         # 同一个 CookieJar 保证取验证码与提交使用同一个 JSESSIONID 会话。
         self._jar = http.cookiejar.CookieJar()
         self._opener = urllib.request.build_opener(
@@ -125,29 +157,20 @@ class SiteClient:
     def set_max_per_second(self, value: float) -> None:
         """调整每秒最多提交多少次查询（滑动窗口上限，0 表示不限）。"""
         self._max_per_second = max(0.0, float(value))
+        self._gate.set_per_second(value)
 
     def clone(self) -> "SiteClient":
-        """新建一个独立会话（独立 CookieJar）的同类客户端，供并行批次里的每辆车使用。"""
+        """新建一个独立会话（独立 CookieJar）的同类客户端，供并行批次里的每辆车使用。
+
+        新客户端共享同一个全局限速器（_gate），所以并行时每秒提交总数仍受 max_per_second 约束。
+        """
         return SiteClient(self.entry_url, self.kaptcha_url, allowed=self._allowed,
                           timeout=self._timeout, min_interval=self._min_interval,
-                          max_per_second=self._max_per_second)
+                          max_per_second=self._max_per_second, rate_gate=self._gate)
 
     def _await_query_slot(self) -> None:
-        """每秒最多 max_per_second 次查询提交；超过就等到滑动窗口有空位。"""
-        limit = self._max_per_second
-        if limit <= 0:
-            return
-        now = time.monotonic()
-        while self._submit_times and now - self._submit_times[0] >= 1.0:
-            self._submit_times.popleft()
-        if len(self._submit_times) >= max(1, int(limit)):
-            wait = 1.0 - (now - self._submit_times[0]) + 0.01
-            if wait > 0:
-                time.sleep(wait)
-            now = time.monotonic()
-            while self._submit_times and now - self._submit_times[0] >= 1.0:
-                self._submit_times.popleft()
-        self._submit_times.append(time.monotonic())
+        """等待全局每秒提交上限出现空位（所有并行 worker 共享）。"""
+        self._gate.acquire()
 
     def _request(self, url: str, form: bytes | None = None):
         """发一次请求；3xx 交给调用方处理；401/403/407/429 直接判定为被拒绝。"""

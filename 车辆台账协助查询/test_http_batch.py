@@ -150,12 +150,13 @@ class HttpBatchTests(unittest.TestCase):
         with self.assertRaises(SiteBlocked):
             client.submit(DEMO_VIN, "000123", "7")
 
-    def test_per_second_limit_is_enforced(self):
+    def test_per_second_limit_is_shared_across_workers(self):
         client = SiteClient(min_interval=0, max_per_second=2)
+        worker = client.clone()
         start = time.monotonic()
         client._await_query_slot()
         client._await_query_slot()
-        client._await_query_slot()  # 第 3 次必须等到 1 秒窗口过去
+        worker._await_query_slot()  # 共享同一个全局滑动窗口，第 3 次必须等待
         self.assertGreaterEqual(time.monotonic() - start, 0.9)
 
     def test_parallel_batch_with_workers(self):
