@@ -1,5 +1,6 @@
 """命令行 HTTP 批量版的测试：只用 127.0.0.1 的模拟站和假识别器，不访问真实官网。"""
 import tempfile
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -133,6 +134,14 @@ class HttpBatchTests(unittest.TestCase):
                             allowed=lambda url: url.startswith(base), min_interval=0)
         with self.assertRaises(SiteBlocked):
             client.submit(DEMO_VIN, "000123", "7")
+
+    def test_per_second_limit_is_enforced(self):
+        client = SiteClient(min_interval=0, max_per_second=2)
+        start = time.monotonic()
+        client._await_query_slot()
+        client._await_query_slot()
+        client._await_query_slot()  # 第 3 次必须等到 1 秒窗口过去
+        self.assertGreaterEqual(time.monotonic() - start, 0.9)
 
 
 if __name__ == "__main__":

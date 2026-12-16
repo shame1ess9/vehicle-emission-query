@@ -28,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import deque
 from pathlib import Path
 
 from browser_policy import BrowserSessionError, origin
@@ -50,6 +51,7 @@ REDIRECT_LIMIT = 4
 BLOCK_STATUS = frozenset({401, 403, 407, 429})
 REDIRECT_STATUS = frozenset({301, 302, 303, 307, 308})
 DEFAULT_INTERVAL = 1.5
+MAX_PER_SECOND = 10.0
 STATUS_LABELS = {
     "matched": "已匹配", "not_found": "无法查询", "query_error": "查询错误",
     "invalid": "查询错误", "skipped": "人工跳过",
@@ -86,11 +88,14 @@ class SiteClient:
 
     def __init__(self, entry_url: str = ENTRY_URL, kaptcha_url: str = KAPTCHA_URL, *,
                  allowed=_trusted, timeout: float = REQUEST_TIMEOUT,
-                 min_interval: float = DEFAULT_INTERVAL):
+                 min_interval: float = DEFAULT_INTERVAL,
+                 max_per_second: float = 10.0):
         self.entry_url, self.kaptcha_url = entry_url, kaptcha_url
         self._allowed, self._timeout = allowed, timeout
         self._min_interval = max(0.0, float(min_interval))
+        self._max_per_second = max(0.0, float(max_per_second))
         self._last_pace = 0.0
+        self._submit_times = deque()
         # 同一个 CookieJar 保证取验证码与提交使用同一个 JSESSIONID 会话。
         self._jar = http.cookiejar.CookieJar()
         self._opener = urllib.request.build_opener(
@@ -110,6 +115,27 @@ class SiteClient:
     def set_interval(self, value: float) -> None:
         """调整查询尝试之间的最小间隔（秒）。"""
         self._min_interval = max(0.0, float(value))
+
+    def set_max_per_second(self, value: float) -> None:
+        """调整每秒最多提交多少次查询（滑动窗口上限，0 表示不限）。"""
+        self._max_per_second = max(0.0, float(value))
+
+    def _await_query_slot(self) -> None:
+        """每秒最多 max_per_second 次查询提交；超过就等到滑动窗口有空位。"""
+        limit = self._max_per_second
+        if limit <= 0:
+            return
+        now = time.monotonic()
+        while self._submit_times and now - self._submit_times[0] >= 1.0:
+            self._submit_times.popleft()
+        if len(self._submit_times) >= max(1, int(limit)):
+            wait = 1.0 - (now - self._submit_times[0]) + 0.01
+            if wait > 0:
+                time.sleep(wait)
+            now = time.monotonic()
+            while self._submit_times and now - self._submit_times[0] >= 1.0:
+                self._submit_times.popleft()
+        self._submit_times.append(time.monotonic())
 
     def _request(self, url: str, form: bytes | None = None):
         """发一次请求；3xx 交给调用方处理；401/403/407/429 直接判定为被拒绝。"""
@@ -147,6 +173,7 @@ class SiteClient:
 
     def submit(self, vin: str, suffix: str, answer: str) -> str:
         """提交一次查询并跟随受控跳转，返回结果页 HTML。"""
+        self._await_query_slot()
         form = urllib.parse.urlencode({"vin": vin, "fdjh": suffix, "vaild": answer}).encode("utf-8")
         status, headers, body = self._request(self.entry_url, form)
         hops = 0
@@ -197,19 +224,26 @@ def query_one(client: SiteClient, row: dict, config: CaptchaConfig, solve) -> di
 
 def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | None = None,
               solver=None, client: SiteClient | None = None, interval: float | None = None,
+              max_per_second: float | None = None,
               should_stop=lambda: False, printer=print) -> Path:
     """执行批量查询，返回导出的结果路径。
 
     每完成一行立即写断点与进度快照；遇到站点拒绝/网络异常会停止并保留进度；
     已完成的行下次（同一原表）会自动跳过。
+
+    interval 控制两次查询尝试的最小间隔（秒）；max_per_second 控制每秒最多提交多少次查询。
     """
     validate_paths(source, dest)
     config = config or load_config()
     solve = solver or make_solver(config)
     if client is None:
-        client = SiteClient(min_interval=DEFAULT_INTERVAL if interval is None else interval)
-    elif interval is not None:
-        client.set_interval(interval)
+        client = SiteClient(min_interval=DEFAULT_INTERVAL if interval is None else interval,
+                            max_per_second=MAX_PER_SECOND if max_per_second is None else max_per_second)
+    else:
+        if interval is not None:
+            client.set_interval(interval)
+        if max_per_second is not None:
+            client.set_max_per_second(max_per_second)
     digest, rows = load_fingerprinted_rows(source)
     db = Checkpoint(home, digest, ENTRY_URL)
     partial_path = dest.with_name(f"{dest.stem}-进行中{dest.suffix}")
@@ -300,6 +334,8 @@ def main(argv=None) -> int:
     parser.add_argument("dest", nargs="?", help="输出 Excel 路径（默认：<输入名>-查询结果.xlsx）")
     parser.add_argument("--interval", type=float, default=DEFAULT_INTERVAL,
                         help=f"两次查询尝试的最小间隔秒数（默认 {DEFAULT_INTERVAL}）")
+    parser.add_argument("--max-per-second", type=float, default=MAX_PER_SECOND,
+                        help=f"每秒最多提交多少次查询（默认 {MAX_PER_SECOND:g}，0 表示不限）")
     parser.add_argument("--config", help="captcha_config.json 路径（默认读取程序目录下的配置）")
     parser.add_argument("--home", help=r"断点目录（默认 %%LOCALAPPDATA%%\VehicleQueryDesk\progress）")
     args = parser.parse_args(argv)
@@ -312,7 +348,8 @@ def main(argv=None) -> int:
         print("配置错误：", error)
         return 2
     try:
-        path = run_batch(source, dest, home, config=config, interval=args.interval)
+        path = run_batch(source, dest, home, config=config, interval=args.interval,
+                         max_per_second=args.max_per_second)
     except OperationError as error:
         print("错误：", error.issue.value)
         return 2
