@@ -18,6 +18,7 @@ REQUIRED: Final = ("vehicle_plateno", "vehicle_vin", "vehicle_engineno")
 VIN_RE: Final = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
 ALIASES: Final = {
     "车牌": "vehicle_plateno", "车牌号码": "vehicle_plateno", "号牌号码": "vehicle_plateno",
+    "车号": "vehicle_plateno",
     "VIN": "vehicle_vin", "VIN码": "vehicle_vin", "车架号": "vehicle_vin",
     "车辆识别代号": "vehicle_vin", "车辆识别代码": "vehicle_vin",
     "发动机号": "vehicle_engineno", "发动机编号": "vehicle_engineno",
