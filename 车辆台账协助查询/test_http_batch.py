@@ -51,10 +51,13 @@ class LoopbackHandler(BaseHTTPRequestHandler):
             return
         # 会话必须来自取验证码时下发的 JSESSIONID
         if "JSESSIONID=test-session" not in (self.headers.get("Cookie") or ""):
-            self._send(200, "<p>验证码错误</p>")
+            self._send(200, "<script>alert('验证码错误！')</script>")
             return
         if (data.get("vaild") or [""])[0] != EXPECTED:
-            self._send(200, "<p>验证码错误</p>")
+            self._send(200, "<script>alert('验证码错误！')</script>")
+            return
+        if (data.get("vin") or [""])[0] == "DEMGAS00000000002":
+            self._send(200, "<script>alert('车辆未信息公开！')</script>")
             return
         self.send_response(302)
         self.send_header("Location", "/VinXxgkTmp.jsp?k=1")
@@ -93,6 +96,18 @@ class HttpBatchTests(unittest.TestCase):
         self.assertTrue(path.is_file())
         self.assertIn("已匹配", str(contents(path)[1]))
         self.assertFalse((self.home / "结果-进行中.xlsx").exists())
+
+    def test_no_data_alert_maps_to_not_found(self):
+        source = self.home / "未公开.xlsx"
+        dest = self.home / "未公开结果.xlsx"
+        write_book(source, {"Sheet1": [
+            ["车牌号", "VIN", "发动机号"], ["测试", "DEMGAS00000000002", "0000123"],
+        ]})
+        _base, server, client = self.start()
+        path = run_batch(source, dest, self.home / "progress",
+                         solver=lambda image: EXPECTED, client=client, printer=lambda *a: None)
+        self.assertEqual(server.posts, 1)
+        self.assertIn("无法查询", str(contents(path)[1]))
 
     def test_captcha_error_is_retried(self):
         _base, server, client = self.start()
@@ -142,6 +157,22 @@ class HttpBatchTests(unittest.TestCase):
         client._await_query_slot()
         client._await_query_slot()  # 第 3 次必须等到 1 秒窗口过去
         self.assertGreaterEqual(time.monotonic() - start, 0.9)
+
+    def test_parallel_batch_with_workers(self):
+        source = self.home / "并行输入.xlsx"
+        dest = self.home / "并行结果.xlsx"
+        write_book(source, {"Sheet1": [
+            ["车牌号", "VIN", "发动机号"],
+            ["测试1", DEMO_VIN, "000123"], ["测试2", DEMO_VIN, "000124"],
+            ["测试3", DEMO_VIN, "000125"], ["测试4", DEMO_VIN, "000126"],
+        ]})
+        _base, server, client = self.start()
+        path = run_batch(source, dest, self.home / "progress", solver=lambda image: EXPECTED,
+                         client=client, workers=2, batch_size=2, batch_pause=0,
+                         printer=lambda *a: None)
+        self.assertEqual(server.posts, 4)
+        for record in contents(path)[1:]:
+            self.assertIn("已匹配", str(record))
 
 
 if __name__ == "__main__":

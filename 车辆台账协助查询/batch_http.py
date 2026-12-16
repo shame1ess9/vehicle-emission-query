@@ -21,7 +21,9 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import http.cookiejar
+import re
 import ssl
 import sys
 import time
@@ -38,6 +40,7 @@ from checkpoint import Checkpoint
 from controller import application_state
 from operation_errors import Issue, OperationError
 from vehicle_data import parse_response, row_result, write_results
+from vehicle_parser import is_no_data_text
 from workflow import (FINAL, PENDING, check_records, issue_for_record, key_for,
                       load_fingerprinted_rows, outcome, row_error, safe_target, validate_paths)
 
@@ -52,6 +55,9 @@ BLOCK_STATUS = frozenset({401, 403, 407, 429})
 REDIRECT_STATUS = frozenset({301, 302, 303, 307, 308})
 DEFAULT_INTERVAL = 1.5
 MAX_PER_SECOND = 10.0
+DEFAULT_WORKERS = 3
+DEFAULT_BATCH_SIZE = 10
+DEFAULT_BATCH_PAUSE = 3.0
 STATUS_LABELS = {
     "matched": "已匹配", "not_found": "无法查询", "query_error": "查询错误",
     "invalid": "查询错误", "skipped": "人工跳过",
@@ -119,6 +125,12 @@ class SiteClient:
     def set_max_per_second(self, value: float) -> None:
         """调整每秒最多提交多少次查询（滑动窗口上限，0 表示不限）。"""
         self._max_per_second = max(0.0, float(value))
+
+    def clone(self) -> "SiteClient":
+        """新建一个独立会话（独立 CookieJar）的同类客户端，供并行批次里的每辆车使用。"""
+        return SiteClient(self.entry_url, self.kaptcha_url, allowed=self._allowed,
+                          timeout=self._timeout, min_interval=self._min_interval,
+                          max_per_second=self._max_per_second)
 
     def _await_query_slot(self) -> None:
         """每秒最多 max_per_second 次查询提交；超过就等到滑动窗口有空位。"""
@@ -188,6 +200,27 @@ class SiteClient:
         return body.decode("utf-8", "replace")
 
 
+_ALERT_RE = re.compile(r"alert\s*\(\s*(['\"])(.*?)\1\s*\)", re.S)
+
+
+def _decode_alert(raw: str) -> str:
+    """把站点脚本里的 \\uXXXX 转义还原成可读文字。"""
+    if "\\u" not in raw and "\\x" not in raw:
+        return raw
+    try:
+        return raw.encode("latin-1", "backslashreplace").decode("unicode_escape")
+    except (UnicodeError, ValueError):
+        return raw
+
+
+def alert_text(html: str) -> str:
+    """从返回页的 <script>alert('...')</script> 取站点提示；没有提示返回空串。"""
+    match = _ALERT_RE.search(html or "")
+    if not match:
+        return ""
+    return _decode_alert(match.group(2)).strip()
+
+
 def query_one(client: SiteClient, row: dict, config: CaptchaConfig, solve) -> dict:
     """查询一行：验证码错误或识别失败时重新取码重试，最多 max_attempts 次。
 
@@ -203,6 +236,17 @@ def query_one(client: SiteClient, row: dict, config: CaptchaConfig, solve) -> di
         except CaptchaError:
             continue
         html = client.submit(vin, suffix, answer)
+        alert = alert_text(html)
+        if alert:
+            # 站点的提示（“验证码错误！”“车辆未信息公开！”）写在页面脚本里，
+            # 可见文本解析会跳过 <script>，所以这里单独判定。
+            if "验证码" in alert:
+                if any(word in alert for word in ("错误", "不正确", "有误", "不一致", "失效", "过期")):
+                    continue  # 验证码错误：重新取一张验证码再试
+                return {**outcome("unknown", "站点提示无法确认，请人工核对"), "stage": "checking"}
+            if is_no_data_text(alert):
+                return outcome("not_found", "站点明确返回没有匹配记录")
+            return {**outcome("unknown", "站点提示无法确认，请人工核对"), "stage": "checking"}
         response = parse_response(html, vin)
         status = response["status"]
         if status == "captcha_error":
@@ -224,14 +268,16 @@ def query_one(client: SiteClient, row: dict, config: CaptchaConfig, solve) -> di
 
 def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | None = None,
               solver=None, client: SiteClient | None = None, interval: float | None = None,
-              max_per_second: float | None = None,
-              should_stop=lambda: False, printer=print) -> Path:
+              max_per_second: float | None = None, workers: int = 1, batch_size: int = 0,
+              batch_pause: float = 0.0, should_stop=lambda: False, printer=print) -> Path:
     """执行批量查询，返回导出的结果路径。
 
     每完成一行立即写断点与进度快照；遇到站点拒绝/网络异常会停止并保留进度；
     已完成的行下次（同一原表）会自动跳过。
 
-    interval 控制两次查询尝试的最小间隔（秒）；max_per_second 控制每秒最多提交多少次查询。
+    interval 控制两次查询尝试的最小间隔（秒）；max_per_second 控制每秒最多提交多少次查询；
+    workers 是一批里并行查询的车辆数（每辆车使用独立会话与验证码）；batch_size 是每批行数
+    （0 表示一批就是 workers 行）；batch_pause 是两批之间的停顿秒数。
     """
     validate_paths(source, dest)
     config = config or load_config()
@@ -270,28 +316,16 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
         cache = {key_for(rows[i]): value for i, value in results.items() if value["status"] == "matched"}
         printer(f"共 {len(rows)} 条，已完成 {len(results)} 条（断点续跑）")
         stop_reason = ""
-        for index, row in enumerate(rows):
-            if index in results:
-                continue
-            if should_stop():
-                stop_reason = "已按要求停止"
-                break
-            issue = issue_for_record(row)
-            if issue:
-                db.put(index, row_error(issue))
-                results[index] = row_error(issue)
-                write_partial(force=True)
-                continue
-            vin, engine = key_for(row)
-            cached = cache.get((vin, engine))
-            if cached is not None:
-                result = cached if row_result(row, cached)[-2] == "已匹配" else row_error("field_conflict")
-            else:
-                try:
-                    result = query_one(client, row, config, solve)
-                except (SiteBlocked, SiteUnavailable) as error:
-                    stop_reason = str(error)
-                    break
+        processed = 0
+        batches = 0
+        worker_count = max(1, int(workers))
+        batch_limit = int(batch_size) if batch_size and int(batch_size) > 0 else worker_count
+        remaining = [index for index in range(len(rows)) if index not in results]
+
+        def record(index: int, result: dict) -> None:
+            """在主线程记录一行结果：写断点、更新内存、写进度快照。"""
+            nonlocal processed
+            vin, engine = key_for(rows[index])
             if result["status"] in FINAL:
                 db.put(index, result)
                 results[index] = result
@@ -303,9 +337,68 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
             label = STATUS_LABELS.get(result["status"], result["status"])
             printer(f"[{index + 1}/{len(rows)}] VIN 尾号 {vin[-4:]} -> {label}")
             write_partial()
-            if should_stop():
-                stop_reason = "已按要求停止"
-                break
+            processed += 1
+
+        try:
+            for start in range(0, len(remaining), batch_limit):
+                if should_stop():
+                    stop_reason = "已按要求停止"
+                    break
+                batch = remaining[start:start + batch_limit]
+                to_query = []
+                for index in batch:
+                    issue = issue_for_record(rows[index])
+                    if issue:
+                        record(index, row_error(issue))
+                        continue
+                    vin, engine = key_for(rows[index])
+                    cached = cache.get((vin, engine))
+                    if cached is not None:
+                        record(index, cached if row_result(rows[index], cached)[-2] == "已匹配"
+                               else row_error("field_conflict"))
+                        continue
+                    to_query.append(index)
+                if should_stop():
+                    stop_reason = "已按要求停止"
+                    break
+                if to_query and worker_count <= 1:
+                    for index in to_query:
+                        if should_stop():
+                            stop_reason = "已按要求停止"
+                            break
+                        try:
+                            record(index, query_one(client, rows[index], config, solve))
+                        except (SiteBlocked, SiteUnavailable) as error:
+                            stop_reason = str(error)
+                            break
+                elif to_query:
+                    # 并行：这一批每辆车用独立客户端（独立 CookieJar 会话 + 独立验证码）。
+                    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                        future_map = {
+                            executor.submit(query_one, client.clone(), rows[index], config, solve): index
+                            for index in to_query
+                        }
+                        for future in as_completed(future_map):
+                            index = future_map[future]
+                            try:
+                                result = future.result()
+                            except (SiteBlocked, SiteUnavailable) as error:
+                                if not stop_reason:
+                                    stop_reason = str(error)
+                                    for pending_future in future_map:
+                                        pending_future.cancel()
+                                continue
+                            record(index, result)
+                batches += 1
+                write_partial(force=True)
+                printer(f"—— 第 {batches} 批完成（本次已处理 {processed} 条）——")
+                if stop_reason:
+                    break
+                if batch_pause > 0:
+                    printer(f"等待 {batch_pause:g} 秒后继续下一批…")
+                    time.sleep(batch_pause)
+        except KeyboardInterrupt:
+            stop_reason = "已中断（Ctrl+C）"
         write_partial(force=True)
         if stop_reason:
             printer(f"已停止：{stop_reason}")
@@ -336,6 +429,12 @@ def main(argv=None) -> int:
                         help=f"两次查询尝试的最小间隔秒数（默认 {DEFAULT_INTERVAL}）")
     parser.add_argument("--max-per-second", type=float, default=MAX_PER_SECOND,
                         help=f"每秒最多提交多少次查询（默认 {MAX_PER_SECOND:g}，0 表示不限）")
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
+                        help=f"一批里并行查询的车辆数（默认 {DEFAULT_WORKERS}；1 为逐行串行）")
+    parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE,
+                        help=f"每批行数（默认 {DEFAULT_BATCH_SIZE}；0 表示一批就是 workers 行）")
+    parser.add_argument("--batch-pause", type=float, default=DEFAULT_BATCH_PAUSE,
+                        help=f"两批之间的停顿秒数（默认 {DEFAULT_BATCH_PAUSE:g}）")
     parser.add_argument("--config", help="captcha_config.json 路径（默认读取程序目录下的配置）")
     parser.add_argument("--home", help=r"断点目录（默认 %%LOCALAPPDATA%%\VehicleQueryDesk\progress）")
     args = parser.parse_args(argv)
@@ -349,7 +448,8 @@ def main(argv=None) -> int:
         return 2
     try:
         path = run_batch(source, dest, home, config=config, interval=args.interval,
-                         max_per_second=args.max_per_second)
+                         max_per_second=args.max_per_second, workers=args.workers,
+                         batch_size=args.batch_size, batch_pause=args.batch_pause)
     except OperationError as error:
         print("错误：", error.issue.value)
         return 2
