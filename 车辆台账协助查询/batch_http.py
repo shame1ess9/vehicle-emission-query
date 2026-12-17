@@ -353,7 +353,10 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
         batches = 0
         worker_count = max(1, int(workers))
         batch_limit = int(batch_size) if batch_size and int(batch_size) > 0 else worker_count
-        remaining = [index for index in range(len(rows)) if index not in results]
+        # 断点续跑顺序：先查从没查过的行（从断点处接着往下），把之前没有结论的“待核对”行
+        # 放到最后再重试，避免每次重跑都先从头重试很早的待核对行、看起来像从头再来。
+        untouched = [index for index in range(len(rows)) if index not in results and index not in pending]
+        remaining = untouched + sorted(pending)
 
         def record(index: int, result: dict) -> None:
             """在主线程记录一行结果：写断点、更新内存、写进度快照。"""

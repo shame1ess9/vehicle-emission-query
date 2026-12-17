@@ -137,6 +137,33 @@ class HttpBatchTests(unittest.TestCase):
         self.assertEqual(server.posts, 2)  # 503 一次，重试后成功
         self.assertIn("已匹配", str(contents(path)[1]))
 
+    def test_resume_continues_untouched_rows_before_pending(self):
+        source = self.home / "顺序输入.xlsx"
+        dest = self.home / "顺序结果.xlsx"
+        write_book(source, {"Sheet1": [
+            ["车牌号", "VIN", "发动机号"],
+            ["测试1", DEMO_VIN, "000123"],
+            ["测试2", DEMO_VIN, "000124"],
+            ["测试3", DEMO_VIN, "000125"],
+        ]})
+        from batch_http import ENTRY_URL
+        from checkpoint import Checkpoint
+        from workflow import load_fingerprinted_rows
+        digest, rows = load_fingerprinted_rows(source)
+        db = Checkpoint(self.home / "progress", digest, ENTRY_URL)
+        try:
+            db.put_pending(0, {"status": "unknown", "reason": "x", "fields": {},
+                               "stage": "checking"})
+        finally:
+            db.close()
+        printed = []
+        _base, server, client = self.start()
+        run_batch(source, dest, self.home / "progress",
+                  solver=lambda image: EXPECTED, client=client, printer=printed.append)
+        order = [line.split("]")[0] for line in printed if line.startswith("[")]
+        # 先查没查过的第 2、3 行，最后才重试待核对的第 1 行
+        self.assertEqual(order, ["[2/3", "[3/3", "[1/3"])
+
     def test_captcha_error_is_retried(self):
         _base, server, client = self.start()
         answers = iter(["9", EXPECTED])
