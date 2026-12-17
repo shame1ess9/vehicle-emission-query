@@ -31,6 +31,7 @@ class CaptchaConfig:
     temperature: float = 0.7
     samples: int = 3                 # 采样次数，建议 1~5
     parallel_samples: bool = True    # 并行采样提速（结果为多数投票，互不影响）
+    prompt: str = "short"            # short：直接要结果行，快；long：train_v15 的逐步描述版
 
     # --- 传输安全：内网接口为自签证书，默认关闭校验；有正式证书时把 verify_tls 设为 true ---
     verify_tls: bool = False
@@ -90,6 +91,8 @@ def load_config(path: Path | None = None) -> CaptchaConfig:
         raise CaptchaConfigError("验证码配置项 samples 应在 1~8 之间")
     if config.max_attempts < 1 or config.max_attempts > 20:
         raise CaptchaConfigError("验证码配置项 max_attempts 应在 1~20 之间")
+    if config.prompt not in {"short", "long"}:
+        raise CaptchaConfigError("验证码配置项 prompt 只能是 short 或 long")
     if not config.endpoint.startswith("https://"):
         raise CaptchaConfigError("验证码配置项 endpoint 必须是 https:// 地址")
     return config

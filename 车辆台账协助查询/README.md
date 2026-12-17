@@ -104,6 +104,7 @@ python batch_http.py 输入.xlsx 输出.xlsx --config captcha_config.json
 | `temperature` | `0.7` | 采样温度；多次采样时用，让每次略有不同 |
 | `samples` | `3` | 同图采样次数（1~8），默认 3 次做多数投票 |
 | `parallel_samples` | `true` | 多次采样是否并行（提速约 3 倍，结果相同） |
+| `prompt` | `short` | 提示词风格：`short` 直接要结果行（快）；`long` 用 train_v15 的逐步描述版 |
 | `verify_tls` | `false` | 是否校验证书；内网自签证书需为 `false`（有正式证书时可设 `true`） |
 | `ca_file` | `""` | 自定义 CA 证书路径（可选） |
 | `max_attempts` | `5` | 同一辆车验证码最多尝试次数（1~20）；识别失败或站点回「验证码错误」时刷新重试 |
@@ -121,6 +122,8 @@ python batch_http.py 输入.xlsx 输出.xlsx --config captcha_config.json
 
 > 提速建议：`samples` 保持 3（准确率更高）并保持 `parallel_samples: true`。
 > 降低 `samples` 到 1 会更快，但误读概率上升（验证码错误会自动重试，最多 `max_attempts` 次）。
+> `prompt` 默认 `short`（不描述字形、只要结果行）：实测单次调用约 6.5 秒（`long` 约 9.5 秒），
+> 20 张样本单次识别准确率 13/20（`long` 为 9/20），所以默认用 `short`；如需对照可设 `long`。
 
 ---
 

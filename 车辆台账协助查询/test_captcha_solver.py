@@ -29,7 +29,8 @@ class CaptchaConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "captcha_config.json"
             for payload in ('{"samples": 0}', '{"max_attempts": 99}',
-                            '{"endpoint": "http://example.invalid/x"}', '{not json}'):
+                            '{"endpoint": "http://example.invalid/x"}', '{not json}',
+                            '{"prompt": "weird"}'):
                 with self.subTest(payload=payload):
                     path.write_text(payload, encoding="utf-8")
                     with self.assertRaises(CaptchaConfigError):
@@ -63,6 +64,19 @@ class CaptchaSolverTests(unittest.TestCase):
         with patch("captcha_solver._chat", return_value="结果: 9乘6=54"):
             answer = captcha_solver.solve_captcha(b"img", CaptchaConfig(samples=1, parallel_samples=False))
         self.assertEqual(answer, "54")
+
+    def test_prompt_style_selects_prompt(self) -> None:
+        seen = []
+
+        def fake(img, config, temperature, prompt):
+            seen.append(prompt)
+            return "结果: 3+5=8"
+
+        with patch("captcha_solver._chat", side_effect=fake):
+            captcha_solver.solve_captcha(b"img", CaptchaConfig(samples=1, parallel_samples=False))
+            captcha_solver.solve_captcha(b"img", CaptchaConfig(samples=1, parallel_samples=False, prompt="long"))
+        self.assertIs(seen[0], captcha_solver.SHORT_PROMPT)
+        self.assertIs(seen[1], captcha_solver.QWEN_PROMPT)
 
 
 if __name__ == "__main__":
