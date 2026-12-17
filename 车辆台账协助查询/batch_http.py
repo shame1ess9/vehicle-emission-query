@@ -269,6 +269,11 @@ def query_one(client: SiteClient, row: dict, config: CaptchaConfig, solve) -> di
                 return {**outcome("unknown", "站点提示无法确认，请人工核对"), "stage": "checking"}
             if is_no_data_text(alert):
                 return outcome("not_found", "站点明确返回没有匹配记录")
+            if "发动机编号" in alert and ("不符" in alert or "不一致" in alert):
+                # 站点的确定答复：发动机编号与公开信息不符。不是临时故障，记为“无法查询”，
+                # 避免每次重跑都重复消耗识别。
+                return {**outcome("not_found", "站点提示：发动机编号与信息公开不符"),
+                        "reason_code": "engine_mismatch"}
             return {**outcome("unknown", "站点提示无法确认，请人工核对"), "stage": "checking"}
         response = parse_response(html, vin)
         status = response["status"]

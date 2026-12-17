@@ -38,6 +38,10 @@ QUERY_ERROR_REASONS = {
     "site_input_error": "站点明确报告输入错误；未采纳查询结果。",
     "field_conflict": "返回值与原表字段不一致；未采纳查询结果。",
 }
+# “无法查询”里站点给了明确说法的细分原因（仍保留 not_found 状态）。
+NOT_FOUND_REASONS = {
+    "engine_mismatch": "站点提示：发动机编号与信息公开不符。",
+}
 
 # 内部记录顺序保留给工作流；展示按原车标识、查询状态、补全字段、诊断分列。
 _RESULT_KEYS = (*FIELD_NAMES, "_status", "_diagnosis")
@@ -75,6 +79,8 @@ def row_result(record: dict, outcome: dict) -> list:
     reason = SAFE_REASONS[status]
     if status in {"query_error", "invalid"} and isinstance(code, str):
         reason = QUERY_ERROR_REASONS.get(code, reason)
+    if status == "not_found" and isinstance(code, str):
+        reason = NOT_FOUND_REASONS.get(code, reason)
     if status == "matched":
         source = outcome.get("fields", {})
         if not is_valid_vin(values["vehicle_vin"]) or normalize_vin(source.get("vehicle_vin")) != normalize_vin(values["vehicle_vin"]):
