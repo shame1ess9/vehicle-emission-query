@@ -21,7 +21,7 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 import http.cookiejar
 import re
 import ssl
@@ -394,6 +394,10 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
                         except (SiteBlocked, SiteUnavailable) as error:
                             stop_reason = str(error)
                             break
+                        except Exception as error:
+                            # 单行出现意外错误不能拖垮整批：记为待核对后继续。
+                            printer(f"[{index + 1}/{len(rows)}] 查询异常（{type(error).__name__}），标记待核对")
+                            record(index, {**outcome("unknown", "查询过程中出现异常，请人工核对"), "stage": "checking"})
                 elif to_query:
                     # 并行：这一批每辆车用独立客户端（独立 CookieJar 会话 + 独立验证码）。
                     with ThreadPoolExecutor(max_workers=worker_count) as executor:
@@ -405,11 +409,18 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
                             index = future_map[future]
                             try:
                                 result = future.result()
+                            except CancelledError:
+                                continue  # 因限流/断网已经停止，被取消的排队任务直接跳过
                             except (SiteBlocked, SiteUnavailable) as error:
                                 if not stop_reason:
                                     stop_reason = str(error)
                                     for pending_future in future_map:
                                         pending_future.cancel()
+                                continue
+                            except Exception as error:
+                                # 单行出现意外错误不能拖垮整批：记为待核对后继续。
+                                printer(f"[{index + 1}/{len(rows)}] 查询异常（{type(error).__name__}），标记待核对")
+                                record(index, {**outcome("unknown", "查询过程中出现异常，请人工核对"), "stage": "checking"})
                                 continue
                             record(index, result)
                 batches += 1

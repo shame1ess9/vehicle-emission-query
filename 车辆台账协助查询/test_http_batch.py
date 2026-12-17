@@ -5,6 +5,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from batch_http import SiteBlocked, SiteClient, run_batch
@@ -174,6 +175,34 @@ class HttpBatchTests(unittest.TestCase):
         self.assertEqual(server.posts, 4)
         for record in contents(path)[1:]:
             self.assertIn("已匹配", str(record))
+
+    def test_blocked_worker_cancels_queue_without_crash(self):
+        """限流时取消还没开始的排队任务，不能让 CancelledError 把整批程序带崩。"""
+        source = self.home / "阻断输入.xlsx"
+        dest = self.home / "阻断结果.xlsx"
+        write_book(source, {"Sheet1": [
+            ["车牌号", "VIN", "发动机号"],
+            ["测试1", DEMO_VIN, "0000123"], ["测试2", DEMO_VIN, "0000124"],
+            ["测试3", DEMO_VIN, "0000125"],
+        ]})
+        _base, server, client = self.start()
+        with patch("batch_http.query_one", side_effect=SiteBlocked("站点拒绝访问或限流（HTTP 429），已停止。")):
+            path = run_batch(source, dest, self.home / "progress", client=client,
+                             workers=2, batch_size=3, batch_pause=0, printer=lambda *a: None)
+        self.assertTrue(path.is_file())
+
+    def test_unexpected_row_error_is_marked_not_crash(self):
+        source = self.home / "异常输入.xlsx"
+        dest = self.home / "异常结果.xlsx"
+        write_book(source, {"Sheet1": [
+            ["车牌号", "VIN", "发动机号"], ["测试", DEMO_VIN, "0000123"],
+        ]})
+        _base, server, client = self.start()
+        with patch("batch_http.query_one", side_effect=RuntimeError("boom")):
+            path = run_batch(source, dest, self.home / "progress", client=client,
+                             workers=2, batch_size=2, batch_pause=0, printer=lambda *a: None)
+        # 异常行没有让整批崩溃，导出里保留了该行（unknown + checking 的显示）
+        self.assertIn("无法确认为查询结果", str(contents(path)[1]))
 
 
 if __name__ == "__main__":
