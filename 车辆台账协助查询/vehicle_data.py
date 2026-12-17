@@ -37,10 +37,13 @@ QUERY_ERROR_REASONS = {
     "vin_mismatch": "返回的 VIN 与输入不同；未采纳查询结果。",
     "site_input_error": "站点明确报告输入错误；未采纳查询结果。",
     "field_conflict": "返回值与原表字段不一致；未采纳查询结果。",
+    "site_mismatch": "结果页字段互相矛盾；未采纳查询结果。",
 }
 # “无法查询”里站点给了明确说法的细分原因（仍保留 not_found 状态）。
 NOT_FOUND_REASONS = {
     "engine_mismatch": "站点提示：发动机编号与信息公开不符。",
+    "query_failed": "站点提示：查询失败。",
+    "unconfirmed": "站点返回无法确认的结果，按无法查询处理。",
 }
 
 # 内部记录顺序保留给工作流；展示按原车标识、查询状态、补全字段、诊断分列。

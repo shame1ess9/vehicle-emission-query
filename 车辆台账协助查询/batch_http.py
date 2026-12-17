@@ -268,7 +268,8 @@ def query_one(client: SiteClient, row: dict, config: CaptchaConfig, solve) -> di
             if "验证码" in alert:
                 if any(word in alert for word in ("错误", "不正确", "有误", "不一致", "失效", "过期")):
                     continue  # 验证码错误：重新取一张验证码再试
-                return {**outcome("unknown", "站点提示无法确认，请人工核对"), "stage": "checking"}
+                return {**outcome("not_found", "站点提示无法确认，按无法查询处理"),
+                        "reason_code": "unconfirmed"}
             if is_no_data_text(alert):
                 return outcome("not_found", "站点明确返回没有匹配记录")
             if "发动机编号" in alert and ("不符" in alert or "不一致" in alert):
@@ -276,7 +277,9 @@ def query_one(client: SiteClient, row: dict, config: CaptchaConfig, solve) -> di
                 # 避免每次重跑都重复消耗识别。
                 return {**outcome("not_found", "站点提示：发动机编号与信息公开不符"),
                         "reason_code": "engine_mismatch"}
-            return {**outcome("unknown", "站点提示无法确认，请人工核对"), "stage": "checking"}
+            # 站点明确回了别的话（例如“查询失败”）：直接按“无法查询”收尾，不再留在待核对反复重试。
+            return {**outcome("not_found", "站点提示：查询失败"),
+                    "reason_code": "query_failed" if "查询失败" in alert else "unconfirmed"}
         response = parse_response(html, vin)
         status = response["status"]
         if status == "captcha_error":
@@ -291,8 +294,11 @@ def query_one(client: SiteClient, row: dict, config: CaptchaConfig, solve) -> di
             return response
         if status in {"query_error", "invalid"}:
             return row_error(response.get("reason_code") or "site_input_error")
-        # mismatch / unknown：不自动重复提交，登记为待核对
-        return {**outcome(status, response.get("reason") or "官网返回无法确认，请人工核对"), "stage": "checking"}
+        if status == "mismatch":
+            return row_error("site_mismatch")
+        # unknown：站点返回的不是可识别结果页；按“无法查询”收尾，只留验证码失败待重试。
+        return {**outcome("not_found", "站点返回无法确认的结果，按无法查询处理"),
+                "reason_code": "unconfirmed"}
     return {**outcome("captcha_error", "验证码多次未通过，本行未完成"), "stage": "ready"}
 
 

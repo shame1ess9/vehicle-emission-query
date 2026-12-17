@@ -28,7 +28,7 @@ PENDING = {"captcha_error", "mismatch", "unknown"}
 ASCII_ENGINE = re.compile(r"[A-Za-z0-9]{6,}", re.ASCII)
 EXPONENT_SHAPE = re.compile(r"[0-9]+[Ee][0-9]+", re.ASCII)
 STORED_INPUT_ERRORS = {"formula_no_cache", "formula_cache_error", "excel_cell_error"}
-ERROR_CODES = STORED_INPUT_ERRORS | {"vin_format", "engine_format", "vin_mismatch", "site_input_error", "field_conflict"}
+ERROR_CODES = STORED_INPUT_ERRORS | {"vin_format", "engine_format", "vin_mismatch", "site_input_error", "field_conflict", "site_mismatch"}
 ROW_LABELS = {
     "matched": "已匹配", "not_found": "无法查询", "query_error": "查询错误",
     "invalid": "查询错误", "skipped": "人工跳过",

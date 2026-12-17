@@ -66,6 +66,9 @@ class LoopbackHandler(BaseHTTPRequestHandler):
         if (data.get("vin") or [""])[0] == "DEMGAS00000000003":
             self._send(200, "<script>alert('发动机编号与信息公开不符！')</script>")
             return
+        if (data.get("vin") or [""])[0] == "DEMGAS00000000004":
+            self._send(200, "<script>alert('查询失败')</script>")
+            return
         self.send_response(302)
         self.send_header("Location", "/VinXxgkTmp.jsp?k=1")
         self.send_header("Content-Length", "0")
@@ -128,6 +131,18 @@ class HttpBatchTests(unittest.TestCase):
                          solver=lambda image: EXPECTED, client=client, printer=lambda *a: None)
         self.assertIn("无法查询", str(contents(path)[1]))
         self.assertIn("发动机编号", str(contents(path)[1]))
+
+    def test_query_failed_alert_is_final_not_found(self):
+        source = self.home / "查询失败.xlsx"
+        dest = self.home / "查询失败结果.xlsx"
+        write_book(source, {"Sheet1": [
+            ["车牌号", "VIN", "发动机号"], ["测试", "DEMGAS00000000004", "0000123"],
+        ]})
+        _base, server, client = self.start()
+        path = run_batch(source, dest, self.home / "progress",
+                         solver=lambda image: EXPECTED, client=client, printer=lambda *a: None)
+        self.assertIn("无法查询", str(contents(path)[1]))
+        self.assertIn("查询失败", str(contents(path)[1]))
 
     def test_transient_503_is_retried_automatically(self):
         _base, server, client = self.start(transient_at=1)
