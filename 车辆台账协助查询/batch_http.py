@@ -59,6 +59,8 @@ MAX_PER_SECOND = 10.0
 DEFAULT_WORKERS = 3
 DEFAULT_BATCH_SIZE = 10
 DEFAULT_BATCH_PAUSE = 3.0
+DEFAULT_TRANSIENT_RETRIES = 2
+DEFAULT_TRANSIENT_WAIT = 30.0
 STATUS_LABELS = {
     "matched": "已匹配", "not_found": "无法查询", "query_error": "查询错误",
     "invalid": "查询错误", "skipped": "人工跳过",
@@ -297,7 +299,9 @@ def query_one(client: SiteClient, row: dict, config: CaptchaConfig, solve) -> di
 def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | None = None,
               solver=None, client: SiteClient | None = None, interval: float | None = None,
               max_per_second: float | None = None, workers: int = 1, batch_size: int = 0,
-              batch_pause: float = 0.0, should_stop=lambda: False, printer=print) -> Path:
+              batch_pause: float = 0.0, transient_retries: int = DEFAULT_TRANSIENT_RETRIES,
+              transient_wait: float = DEFAULT_TRANSIENT_WAIT,
+              should_stop=lambda: False, printer=print) -> Path:
     """执行批量查询，返回导出的结果路径。
 
     每完成一行立即写断点与进度快照；遇到站点拒绝/网络异常会停止并保留进度；
@@ -305,7 +309,8 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
 
     interval 控制两次查询尝试的最小间隔（秒）；max_per_second 控制每秒最多提交多少次查询；
     workers 是一批里并行查询的车辆数（每辆车使用独立会话与验证码）；batch_size 是每批行数
-    （0 表示一批就是 workers 行）；batch_pause 是两批之间的停顿秒数。
+    （0 表示一批就是 workers 行）；batch_pause 是两批之间的停顿秒数；
+    transient_retries/transient_wait 是官网暂时不可用（5xx/超时/断网）时自动等待重试的次数与秒数。
     """
     validate_paths(source, dest)
     config = config or load_config()
@@ -389,45 +394,68 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
                 if should_stop():
                     stop_reason = "已按要求停止"
                     break
-                if to_query and worker_count <= 1:
-                    for index in to_query:
-                        if should_stop():
-                            stop_reason = "已按要求停止"
-                            break
-                        try:
-                            record(index, query_one(client, rows[index], config, solve))
-                        except (SiteBlocked, SiteUnavailable) as error:
-                            stop_reason = str(error)
-                            break
-                        except Exception as error:
-                            # 单行出现意外错误不能拖垮整批：记为待核对后继续。
-                            printer(f"[{index + 1}/{len(rows)}] 查询异常（{type(error).__name__}），标记待核对")
-                            record(index, {**outcome("unknown", "查询过程中出现异常，请人工核对"), "stage": "checking"})
-                elif to_query:
-                    # 并行：这一批每辆车用独立客户端（独立 CookieJar 会话 + 独立验证码）。
-                    with ThreadPoolExecutor(max_workers=worker_count) as executor:
-                        future_map = {
-                            executor.submit(query_one, client.clone(), rows[index], config, solve): index
-                            for index in to_query
-                        }
-                        for future in as_completed(future_map):
-                            index = future_map[future]
+                query_queue = list(to_query)
+                retries_left = max(0, int(transient_retries))
+                while query_queue and not stop_reason:
+                    failed = []
+                    transient_reason = ""
+                    if worker_count <= 1:
+                        for position, index in enumerate(query_queue):
+                            if should_stop():
+                                stop_reason = "已按要求停止"
+                                break
                             try:
-                                result = future.result()
-                            except CancelledError:
-                                continue  # 因限流/断网已经停止，被取消的排队任务直接跳过
-                            except (SiteBlocked, SiteUnavailable) as error:
-                                if not stop_reason:
-                                    stop_reason = str(error)
-                                    for pending_future in future_map:
-                                        pending_future.cancel()
-                                continue
+                                record(index, query_one(client, rows[index], config, solve))
+                            except SiteBlocked as error:
+                                stop_reason = str(error)
+                                break
+                            except SiteUnavailable as error:
+                                # 官网暂时不可用（超时/5xx/断网）：这一行和后面还没试的行一起等会儿重试。
+                                transient_reason = str(error)
+                                failed = query_queue[position:]
+                                break
                             except Exception as error:
                                 # 单行出现意外错误不能拖垮整批：记为待核对后继续。
                                 printer(f"[{index + 1}/{len(rows)}] 查询异常（{type(error).__name__}），标记待核对")
                                 record(index, {**outcome("unknown", "查询过程中出现异常，请人工核对"), "stage": "checking"})
-                                continue
-                            record(index, result)
+                    else:
+                        # 并行：这一批每辆车用独立客户端（独立 CookieJar 会话 + 独立验证码）。
+                        with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                            future_map = {
+                                executor.submit(query_one, client.clone(), rows[index], config, solve): index
+                                for index in query_queue
+                            }
+                            for future in as_completed(future_map):
+                                index = future_map[future]
+                                try:
+                                    result = future.result()
+                                except CancelledError:
+                                    continue  # 因限流已经停止，被取消的排队任务直接跳过
+                                except SiteBlocked as error:
+                                    if not stop_reason:
+                                        stop_reason = str(error)
+                                        for pending_future in future_map:
+                                            pending_future.cancel()
+                                    continue
+                                except SiteUnavailable as error:
+                                    transient_reason = str(error)
+                                    failed.append(index)
+                                    continue
+                                except Exception as error:
+                                    # 单行出现意外错误不能拖垮整批：记为待核对后继续。
+                                    printer(f"[{index + 1}/{len(rows)}] 查询异常（{type(error).__name__}），标记待核对")
+                                    record(index, {**outcome("unknown", "查询过程中出现异常，请人工核对"), "stage": "checking"})
+                                    continue
+                                record(index, result)
+                    if stop_reason or not failed:
+                        break
+                    if retries_left <= 0:
+                        stop_reason = transient_reason or "官网暂时不可用，已停止。"
+                        break
+                    retries_left -= 1
+                    printer(f"暂时性错误（{transient_reason}），等待 {transient_wait:g} 秒后重试 {len(failed)} 行…")
+                    time.sleep(max(0.0, float(transient_wait)))
+                    query_queue = failed
                 batches += 1
                 write_partial(force=True)
                 printer(f"—— 第 {batches} 批完成（本次已处理 {processed} 条）——")
@@ -474,6 +502,10 @@ def main(argv=None) -> int:
                         help=f"每批行数（默认 {DEFAULT_BATCH_SIZE}；0 表示一批就是 workers 行）")
     parser.add_argument("--batch-pause", type=float, default=DEFAULT_BATCH_PAUSE,
                         help=f"两批之间的停顿秒数（默认 {DEFAULT_BATCH_PAUSE:g}）")
+    parser.add_argument("--retry-transient", type=int, default=DEFAULT_TRANSIENT_RETRIES,
+                        help=f"官网暂时不可用（5xx/超时/断网）时自动等待重试的次数（默认 {DEFAULT_TRANSIENT_RETRIES}）")
+    parser.add_argument("--retry-wait", type=float, default=DEFAULT_TRANSIENT_WAIT,
+                        help=f"每次自动重试前等待的秒数（默认 {DEFAULT_TRANSIENT_WAIT:g}）")
     parser.add_argument("--config", help="captcha_config.json 路径（默认读取程序目录下的配置）")
     parser.add_argument("--home", help=r"断点目录（默认 %%LOCALAPPDATA%%\VehicleQueryDesk\progress）")
     args = parser.parse_args(argv)
@@ -488,7 +520,8 @@ def main(argv=None) -> int:
     try:
         path = run_batch(source, dest, home, config=config, interval=args.interval,
                          max_per_second=args.max_per_second, workers=args.workers,
-                         batch_size=args.batch_size, batch_pause=args.batch_pause)
+                         batch_size=args.batch_size, batch_pause=args.batch_pause,
+                         transient_retries=args.retry_transient, transient_wait=args.retry_wait)
     except OperationError as error:
         print("错误：", error.issue.value)
         return 2

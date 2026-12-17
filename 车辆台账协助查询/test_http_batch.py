@@ -50,6 +50,9 @@ class LoopbackHandler(BaseHTTPRequestHandler):
         if self.server.block_at is not None and self.server.posts >= self.server.block_at:
             self._send(429, "<p>限流</p>")
             return
+        if self.server.transient_at is not None and self.server.posts <= self.server.transient_at:
+            self._send(503, "<p>Service Unavailable</p>")
+            return
         # 会话必须来自取验证码时下发的 JSESSIONID
         if "JSESSIONID=test-session" not in (self.headers.get("Cookie") or ""):
             self._send(200, "<script>alert('验证码错误！')</script>")
@@ -70,9 +73,10 @@ class LoopbackHandler(BaseHTTPRequestHandler):
 
 
 class HttpBatchTests(unittest.TestCase):
-    def start(self, *, block_at=None):
+    def start(self, *, block_at=None, transient_at=None):
         server = ThreadingHTTPServer(("127.0.0.1", 0), LoopbackHandler)
-        server.posts, server.cookies, server.block_at = 0, [], block_at
+        server.posts, server.cookies = 0, []
+        server.block_at, server.transient_at = block_at, transient_at
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
@@ -124,6 +128,14 @@ class HttpBatchTests(unittest.TestCase):
                          solver=lambda image: EXPECTED, client=client, printer=lambda *a: None)
         self.assertIn("无法查询", str(contents(path)[1]))
         self.assertIn("发动机编号", str(contents(path)[1]))
+
+    def test_transient_503_is_retried_automatically(self):
+        _base, server, client = self.start(transient_at=1)
+        path = run_batch(self.source, self.dest, self.home / "progress",
+                         solver=lambda image: EXPECTED, client=client,
+                         transient_retries=2, transient_wait=0, printer=lambda *a: None)
+        self.assertEqual(server.posts, 2)  # 503 一次，重试后成功
+        self.assertIn("已匹配", str(contents(path)[1]))
 
     def test_captcha_error_is_retried(self):
         _base, server, client = self.start()
