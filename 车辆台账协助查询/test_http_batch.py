@@ -69,6 +69,9 @@ class LoopbackHandler(BaseHTTPRequestHandler):
         if (data.get("vin") or [""])[0] == "DEMGAS00000000004":
             self._send(200, "<script>alert('查询失败')</script>")
             return
+        if (data.get("vin") or [""])[0] == "DEMGAS00000000005":
+            self._send(200, "<script>alert('系统晚8点至早7点期间不提供数据查询服务！')</script>")
+            return
         self.send_response(302)
         self.send_header("Location", "/VinXxgkTmp.jsp?k=1")
         self.send_header("Content-Length", "0")
@@ -144,6 +147,20 @@ class HttpBatchTests(unittest.TestCase):
         # 站点回“查询失败”且无法确认：记待核对（导出里显示“无法查询”+说明），下次重跑重试
         self.assertIn("不代表站点无记录", str(contents(path)[1]))
         self.assertNotIn("已匹配", str(contents(path)[1]))
+
+    def test_night_service_alert_stops_batch(self):
+        source = self.home / "夜间.xlsx"
+        dest = self.home / "夜间结果.xlsx"
+        write_book(source, {"Sheet1": [
+            ["车牌号", "VIN", "发动机号"], ["测试", "DEMGAS00000000005", "0000123"],
+        ]})
+        printed = []
+        _base, server, client = self.start()
+        path = run_batch(source, dest, self.home / "progress",
+                         solver=lambda image: EXPECTED, client=client, printer=printed.append)
+        self.assertTrue(any("夜间不提供服务" in line for line in printed))
+        # 夜间提示不计入待核对，也不记成无法查询
+        self.assertIn("未查询", str(contents(path)[1]))
 
     def test_transient_503_is_retried_automatically(self):
         _base, server, client = self.start(transient_at=1)

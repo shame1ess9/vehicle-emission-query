@@ -77,6 +77,10 @@ class SiteUnavailable(RuntimeError):
     """网络异常、超时或跳到了未批准的地址；停止当前批次并保留进度。"""
 
 
+class SiteClosed(SiteUnavailable):
+    """官网在夜间（晚 8 点至早 7 点）不提供数据查询服务；遇到就停下，等白天再跑。"""
+
+
 def _trusted(url: str) -> bool:
     """只允许访问两个官方 HTTPS 站点。"""
     try:
@@ -266,6 +270,9 @@ def query_one(client: SiteClient, row: dict, config: CaptchaConfig, solve) -> di
         if alert:
             # 站点的提示（“验证码错误！”“车辆未信息公开！”）写在页面脚本里，
             # 可见文本解析会跳过 <script>，所以这里单独判定。
+            if "不提供数据查询服务" in alert or ("晚8点" in alert and "早7点" in alert):
+                # 官网有服务时间：晚 8 点到早 7 点不提供查询。遇到就停，不要再白跑。
+                raise SiteClosed("官网夜间不提供服务（晚8点至早7点），已停止；每天 7 点后再继续。")
             if "验证码" in alert:
                 if any(word in alert for word in ("错误", "不正确", "有误", "不一致", "失效", "过期")):
                     continue  # 验证码错误：重新取一张验证码再试
@@ -418,6 +425,9 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
                                 break
                             try:
                                 record(index, query_one(client, rows[index], config, solve))
+                            except SiteClosed as error:
+                                stop_reason = str(error)
+                                break
                             except SiteBlocked as error:
                                 stop_reason = str(error)
                                 break
@@ -443,6 +453,12 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
                                     result = future.result()
                                 except CancelledError:
                                     continue  # 因限流已经停止，被取消的排队任务直接跳过
+                                except SiteClosed as error:
+                                    if not stop_reason:
+                                        stop_reason = str(error)
+                                        for pending_future in future_map:
+                                            pending_future.cancel()
+                                    continue
                                 except SiteBlocked as error:
                                     if not stop_reason:
                                         stop_reason = str(error)

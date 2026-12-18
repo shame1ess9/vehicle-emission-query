@@ -104,6 +104,8 @@ python batch_watch.py 输入.xlsx 输出.xlsx --workers 6 --interval 0.3 --batch
 - 全部完成 → 自动退出；配置/数据错误（batch_http 退出码 2）→ 不重启，直接报错；
 - `batch_http` 自身也有保护：5xx/超时自动重试 2 次、连续 25 行“站点响应无法确认”自动停下。
 
+> **官网服务时间**：官网提示“系统晚 8 点至早 7 点期间不提供数据查询服务”。`batch_http` 遇到该提示会立即停止（不记待核对、不白跑）；`batch_watch` 会等到早上 7 点再自动继续。
+
 ---
 
 ## 三、配置说明（captcha_config.json）

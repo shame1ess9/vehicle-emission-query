@@ -40,6 +40,18 @@ def read_progress(source: Path) -> tuple[int, int, int, int]:
     return total, len(finished), len(pending), total - len(finished) - len(pending)
 
 
+def night_wait(now=None) -> float:
+    """官网夜间停止服务时段（晚 8 点至早 7 点）返回距离早上 7 点还要等多少秒；否则返回 0。"""
+    now = now or time.localtime()
+    minutes_now = now.tm_hour * 60 + now.tm_min
+    if 20 * 60 <= minutes_now or minutes_now < 7 * 60:
+        target = 7 * 60
+        if minutes_now >= 20 * 60:
+            target += 24 * 60
+        return max(0.0, (target - minutes_now) * 60 - now.tm_sec + 60)
+    return 0.0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="自动看护 batch_http：停止/崩溃后自动重启，直到跑完")
     parser.add_argument("source", help="输入 Excel")
@@ -70,6 +82,12 @@ def main(argv=None) -> int:
             if pending == 0 and untouched == 0:
                 print(f"全部完成：共 {total} 行，已完成 {finished}。", flush=True)
                 return 0
+            night = night_wait()
+            if night > 0:
+                print(f"[{time.strftime('%H:%M:%S')}] 官网夜间不提供服务（晚8点至早7点），"
+                      f"等待到 07:00 再继续（约 {night / 3600:.1f} 小时）。", flush=True)
+                time.sleep(night)
+                continue
             print(f"\n[{time.strftime('%H:%M:%S')}] 启动批量查询"
                   f"（已完成 {finished}/{total}，待核对 {pending}，未处理 {untouched}）", flush=True)
             command = [sys.executable, "-u", str(script), str(source), str(dest), *extra]
