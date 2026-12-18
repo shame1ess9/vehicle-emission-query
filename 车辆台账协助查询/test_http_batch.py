@@ -132,7 +132,7 @@ class HttpBatchTests(unittest.TestCase):
         self.assertIn("无法查询", str(contents(path)[1]))
         self.assertIn("发动机编号", str(contents(path)[1]))
 
-    def test_query_failed_alert_is_final_not_found(self):
+    def test_query_failed_alert_stays_pending_for_retry(self):
         source = self.home / "查询失败.xlsx"
         dest = self.home / "查询失败结果.xlsx"
         write_book(source, {"Sheet1": [
@@ -141,8 +141,9 @@ class HttpBatchTests(unittest.TestCase):
         _base, server, client = self.start()
         path = run_batch(source, dest, self.home / "progress",
                          solver=lambda image: EXPECTED, client=client, printer=lambda *a: None)
-        self.assertIn("无法查询", str(contents(path)[1]))
-        self.assertIn("查询失败", str(contents(path)[1]))
+        # 站点回“查询失败”且无法确认：记待核对（导出里显示“无法查询”+说明），下次重跑重试
+        self.assertIn("不代表站点无记录", str(contents(path)[1]))
+        self.assertNotIn("已匹配", str(contents(path)[1]))
 
     def test_transient_503_is_retried_automatically(self):
         _base, server, client = self.start(transient_at=1)
