@@ -61,6 +61,7 @@ DEFAULT_BATCH_SIZE = 10
 DEFAULT_BATCH_PAUSE = 3.0
 DEFAULT_TRANSIENT_RETRIES = 2
 DEFAULT_TRANSIENT_WAIT = 30.0
+UNKNOWN_STREAK_LIMIT = 25  # 连续这么多行“站点响应无法确认”就视为官网异常并停止
 STATUS_LABELS = {
     "matched": "已匹配", "not_found": "无法查询", "query_error": "查询错误",
     "invalid": "查询错误", "skipped": "人工跳过",
@@ -355,6 +356,7 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
         printer(f"共 {len(rows)} 条，已完成 {len(results)} 条（断点续跑）")
         stop_reason = ""
         processed = 0
+        unknown_streak = 0
         batches = 0
         worker_count = max(1, int(workers))
         batch_limit = int(batch_size) if batch_size and int(batch_size) > 0 else worker_count
@@ -365,7 +367,7 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
 
         def record(index: int, result: dict) -> None:
             """在主线程记录一行结果：写断点、更新内存、写进度快照。"""
-            nonlocal processed
+            nonlocal processed, unknown_streak
             vin, engine = key_for(rows[index])
             if result["status"] in FINAL:
                 db.put(index, result)
@@ -375,6 +377,8 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
             else:
                 db.put_pending(index, result)
                 pending[index] = result
+            # 连续“无法确认”计数：用于识别官网异常时段，避免整夜把异常当结果。
+            unknown_streak = unknown_streak + 1 if result["status"] == "unknown" else 0
             label = STATUS_LABELS.get(result["status"], result["status"])
             printer(f"[{index + 1}/{len(rows)}] VIN 尾号 {vin[-4:]} -> {label}")
             write_partial()
@@ -467,6 +471,11 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
                 batches += 1
                 write_partial(force=True)
                 printer(f"—— 第 {batches} 批完成（本次已处理 {processed} 条）——")
+                if not stop_reason and unknown_streak >= UNKNOWN_STREAK_LIMIT:
+                    # 连续一大片都是“站点响应无法确认”，多半是官网临时异常（提示页/异常页面）。
+                    # 停住提醒人工核对，避免整夜把异常当成正常结果跑下去。
+                    stop_reason = (f"连续 {unknown_streak} 行站点响应无法确认，疑似官网异常，"
+                                   "已停止（请先核对再重跑）。")
                 if stop_reason:
                     break
                 if batch_pause > 0:
