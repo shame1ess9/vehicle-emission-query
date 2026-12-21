@@ -1,6 +1,6 @@
 {
   "endpoint": "https://nk.yubosoft.com:8446/v1/chat/completions",
-  "model": "Qwen3.6-35B-A3B-FP8",
+  "model": "Qwen4-35B-A3B-FP8",
   "api_key": "",
   "timeout_seconds": 120.0,
   "max_tokens": 2048,

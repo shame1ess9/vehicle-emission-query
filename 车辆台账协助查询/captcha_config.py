@@ -22,7 +22,7 @@ class CaptchaConfig:
 
     # --- Qwen 视觉接口（单位内部服务；密钥可用 captcha_config.json 提供，通常不需要）---
     endpoint: str = "https://nk.yubosoft.com:8446/v1/chat/completions"
-    model: str = "Qwen3.6-35B-A3B-FP8"
+    model: str = "Qwen4-35B-A3B-FP8"
     api_key: str = ""
     timeout_seconds: float = 120.0
     max_tokens: int = 2048

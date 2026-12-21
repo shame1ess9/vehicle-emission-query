@@ -116,7 +116,7 @@ python batch_watch.py 输入.xlsx 输出.xlsx --workers 6 --interval 0.3 --batch
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
 | `endpoint` | `https://nk.yubosoft.com:8446/v1/chat/completions` | Qwen 视觉接口地址（必须是 https） |
-| `model` | `Qwen3.6-35B-A3B-FP8` | 识别使用的模型名称 |
+| `model` | `Qwen4-35B-A3B-FP8` | 识别使用的模型名称（接口地址 `/v1/models` 可查当前可用模型） |
 | `api_key` | `""` | 接口密钥；单位接口通常不需要，留空或填写 `Bearer` 令牌 |
 | `timeout_seconds` | `120` | 单次识别的网络超时（秒） |
 | `max_tokens` | `2048` | 每次请求允许生成的最大 token 数 |
