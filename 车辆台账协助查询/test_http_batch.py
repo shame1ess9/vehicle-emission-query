@@ -216,6 +216,9 @@ class HttpBatchTests(unittest.TestCase):
         first = run_batch(source, dest, self.home / "progress",
                           solver=lambda image: EXPECTED, client=client, printer=lambda *a: None)
         self.assertEqual(server.posts, 2)  # 第 1 条提交成功，第 2 条被限流
+        # 被限流中断时不另外生成结果文件，只更新同一个“进行中”快照
+        self.assertEqual(first.name, "两行结果-进行中.xlsx")
+        self.assertFalse(dest.exists())
         self.assertIn("已匹配", str(contents(first)[1]))
         self.assertIn("未查询", str(contents(first)[2]))
         # 重新运行同一命令：已完成的行跳过，从第 2 条续上（新模拟站不限流）
@@ -224,7 +227,9 @@ class HttpBatchTests(unittest.TestCase):
                            solver=lambda image: EXPECTED, client=client2, printer=lambda *a: None)
         self.assertEqual(server2.posts, 1)  # 只查了第 2 条
         self.assertIn("已匹配", str(contents(second)[2]))
-        self.assertEqual(second.name, "两行结果-2.xlsx")
+        # 全部完成后才生成正式结果文件（只此一个），并删除“进行中”快照
+        self.assertEqual(second.name, "两行结果.xlsx")
+        self.assertFalse((self.home / "两行结果-进行中.xlsx").exists())
 
     def test_server_block_raises(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), LoopbackHandler)
