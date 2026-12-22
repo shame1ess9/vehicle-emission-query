@@ -217,17 +217,45 @@ class SiteClient:
         """提交一次查询并跟随受控跳转，返回结果页 HTML。"""
         self._await_query_slot()
         form = urllib.parse.urlencode({"vin": vin, "fdjh": suffix, "vaild": answer}).encode("utf-8")
-        status, headers, body = self._request(self.entry_url, form)
+        url = self.entry_url
+        key_url = None
+        status, headers, body = self._request(url, form)
         hops = 0
         while status in REDIRECT_STATUS:
             location = headers.get("Location")
             if not location or hops >= REDIRECT_LIMIT:
                 raise SiteUnavailable("结果跳转异常，已停止。")
-            status, headers, body = self._request(urllib.parse.urljoin(self.entry_url, location))
+            url = urllib.parse.urljoin(url, location)
+            if key_url is None and "VinXxgkTmp.jsp" in url:
+                key_url = url
+            status, headers, body = self._request(url)
             hops += 1
         if status != 200:
             raise SiteUnavailable(f"官网返回 HTTP {status}，已停止。")
-        return body.decode("utf-8", "replace")
+        text = body.decode("utf-8", "replace")
+        # 官网的 443 端口有时把带 key 的地址再跳到 /HJ1350/… 的单页空壳（数据由 JS 加载）。
+        # 这时改请求“带 key 的地址”在 :8090 端口上的同一路径，就能拿到真正的清单页。
+        if self._is_spa_shell(text):
+            alt = self._xxgk_8090(key_url or url)
+            if alt is not None:
+                status2, headers2, body2 = self._request(alt)
+                if status2 == 200:
+                    text = body2.decode("utf-8", "replace")
+        return text
+
+    @staticmethod
+    def _is_spa_shell(text: str) -> bool:
+        """是否是新版“随车清单网页”单页空壳（而不是含数据的旧版清单页）。"""
+        return "随车清单网页" in text or "/HJ1350/" in text
+
+    @staticmethod
+    def _xxgk_8090(url: str) -> str | None:
+        """把 xxgk.vecc.org.cn 的地址换到同路径的 :8090 端口（新版清单页所在）。"""
+        parts = urllib.parse.urlsplit(url)
+        if parts.hostname != "xxgk.vecc.org.cn" or (parts.port or 443) == 8090:
+            return None
+        return urllib.parse.urlunsplit(
+            (parts.scheme, "xxgk.vecc.org.cn:8090", parts.path, parts.query, ""))
 
 
 _ALERT_RE = re.compile(r"alert\s*\(\s*(['\"])(.*?)\1\s*\)", re.S)
