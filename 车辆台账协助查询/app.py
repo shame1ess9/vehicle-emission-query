@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 from browser_policy import BrowserSessionError, OFFICIAL_QUERY_URL, OriginPolicy
 from controller import Controller
 from operation_errors import Issue, OperationError
+from batch_gui import BatchPanel
 
 
 def create_browser(url: str):
@@ -21,12 +22,16 @@ class Dashboard:
         self.ctl = controller or Controller(create_browser)
         self.state, self.ticket = "idle", 0
         self.busy = self.closing = self.diagnostic_visible = False
-        root.title("车辆台账 · 逐车协助查询")
-        root.minsize(700, 460)
-        self.main = ttk.Frame(root, padding=18)
-        self.main.pack(fill="both", expand=True)
+        root.title("车辆台账 · 协助查询")
+        root.minsize(720, 520)
+        tabs = ttk.Notebook(root)
+        tabs.pack(fill="both", expand=True)
+        self.main = ttk.Frame(tabs, padding=18)
         self.main.columnconfigure(1, weight=1)
         self._build()
+        self.batch = BatchPanel(tabs)
+        tabs.add(self.main, text="逐车协助查询（浏览器）")
+        tabs.add(self.batch, text="批量查询（HTTP 接口）")
         self._buttons()
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(90, self._poll)
@@ -175,6 +180,7 @@ class Dashboard:
         if self.closing:
             return
         self.closing=True
+        self.batch.stop()
         self._buttons()
         self.notice.set("正在结束浏览器会话。已完成的行可在下次打开时恢复。")
         self.ctl.send("close")
