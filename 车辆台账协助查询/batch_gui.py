@@ -240,6 +240,9 @@ class BatchPanel(ttk.Frame):
                 stalled += 1
                 wait = min(MAX_WAIT, max(wait * 2, BASE_WAIT))
                 self.events.put(("log", f"本轮无进展，{wait:g} 秒后重试（连续 {stalled} 轮）。"))
+                if stalled >= 5:
+                    self.events.put(("log", f"连续 {stalled} 轮没有新进展（仍有 {pending2} 行待核对），已停止自动重试。"))
+                    break
             self.stop_event.wait(wait)
         self.events.put(("done", None))
 

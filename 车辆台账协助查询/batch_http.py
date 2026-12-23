@@ -528,7 +528,7 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
         except KeyboardInterrupt:
             stop_reason = "已中断（Ctrl+C）"
         write_partial(force=True)
-        complete = not stop_reason
+        complete = (not stop_reason) and (not pending)
         if complete:
             path = safe_target(dest)
             write_results(path, rows, results | pending)
@@ -538,10 +538,13 @@ def run_batch(source: Path, dest: Path, home: Path, *, config: CaptchaConfig | N
                 pass
             printer(f"全部完成，结果已写入：{path}")
         else:
-            # 被中断（网络/限流/夜间/手动）时不另外生成“查询结果-N.xlsx”，
-            # 只保留同一个“进行中”快照文件；断点在 SQLite 里，照常可续跑。
+            # 被中断（网络/限流/夜间/手动）或还有待核对时，不另外生成“查询结果-N.xlsx”，
+            # 只保留同一个“进行中”快照文件；断点在 SQLite 里，照常可续跑/重试。
             path = partial_path
-            printer(f"已停止：{stop_reason}")
+            if stop_reason:
+                printer(f"已停止：{stop_reason}")
+            else:
+                printer(f"本轮结束：仍有 {len(pending)} 行待核对（下次重跑会自动重试）")
             printer(f"断点已保存，重新运行同一命令即可续跑；当前进度在 {partial_path.name}（不会每次生成新文件）")
         exported = True
         return path
