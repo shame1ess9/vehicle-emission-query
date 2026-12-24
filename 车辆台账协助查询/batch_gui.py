@@ -117,8 +117,15 @@ class BatchPanel(ttk.Frame):
         name = filedialog.askopenfilename(filetypes=[("Excel 工作簿", "*.xlsx")])
         if name:
             path = Path(name)
+            previous = self.source.get().strip()
             self.source.set(name)
-            if not self.dest.get().strip():
+            dest = self.dest.get().strip()
+            auto_dest = (
+                str(Path(previous).with_name(Path(previous).stem + "-查询结果.xlsx"))
+                if previous else ""
+            )
+            # 只在“还没填输出”或“输出还是按上一张表自动推导的”时才更新，避免覆盖用户手选的输出
+            if not dest or (previous and dest == auto_dest):
                 self.dest.set(str(path.with_name(path.stem + "-查询结果.xlsx")))
 
     def _pick_dest(self) -> None:
