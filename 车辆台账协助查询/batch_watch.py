@@ -22,9 +22,8 @@ import time
 from pathlib import Path
 
 from batch_http import ENTRY_URL
-from checkpoint import Checkpoint
-from controller import application_state
-from workflow import load_fingerprinted_rows
+from checkpoint import Checkpoint, application_state
+from vehicle_flow import load_fingerprinted_rows
 
 
 def read_progress(source: Path) -> tuple[int, int, int, int]:

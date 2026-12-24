@@ -16,10 +16,9 @@ from tkinter import filedialog, messagebox, ttk
 from batch_http import ENTRY_URL, run_batch
 from batch_watch import night_wait
 from captcha_config import CaptchaConfigError, load_config
-from checkpoint import Checkpoint
-from controller import application_state
+from checkpoint import Checkpoint, application_state
 from operation_errors import OperationError
-from workflow import load_fingerprinted_rows
+from vehicle_flow import load_fingerprinted_rows
 
 BASE_WAIT = 20.0
 MAX_WAIT = 1800.0
@@ -183,11 +182,13 @@ class BatchPanel(ttk.Frame):
 
     # ---------- 后台线程 ----------
     def _run(self, source: Path, dest: Path, options: dict) -> None:
+        final_notice = None
+        complete = False
         try:
             config = load_config()
         except CaptchaConfigError as error:
-            self.events.put(("notice", f"验证码配置错误：{error}"))
-            self.events.put(("done", None))
+            final_notice = f"验证码配置错误：{error}"
+            self.events.put(("done", final_notice))
             return
         wait, stalled = BASE_WAIT, 0
         while not self.stop_event.is_set():
@@ -198,12 +199,15 @@ class BatchPanel(ttk.Frame):
                 continue
             try:
                 total, finished, pending, untouched = read_progress(source)
+            except OperationError as error:
+                final_notice = str(error)
+                break
             except Exception as error:
-                self.events.put(("notice", f"读取断点失败：{error}"))
+                final_notice = f"读取断点失败：{error}"
                 break
             self.events.put(("progress", (total, finished, pending, untouched)))
             if pending == 0 and untouched == 0:
-                self.events.put(("log", "全部完成。"))
+                complete = True
                 break
 
             def printer(line: str) -> None:
@@ -218,20 +222,24 @@ class BatchPanel(ttk.Frame):
                           transient_wait=options["retry_wait"],
                           should_stop=self.stop_event.is_set, printer=printer)
             except OperationError as error:
-                self.events.put(("notice", str(error)))
+                final_notice = str(error)
                 break
             except Exception as error:
-                self.events.put(("notice", f"运行出错：{type(error).__name__}: {error}"))
+                final_notice = f"运行出错：{type(error).__name__}: {error}"
+                break
             if self.stop_event.is_set():
                 break
             try:
                 total, finished2, pending2, untouched2 = read_progress(source)
+            except OperationError as error:
+                final_notice = str(error)
+                break
             except Exception as error:
-                self.events.put(("notice", f"读取断点失败：{error}"))
+                final_notice = f"读取断点失败：{error}"
                 break
             self.events.put(("progress", (total, finished2, pending2, untouched2)))
             if pending2 == 0 and untouched2 == 0:
-                self.events.put(("log", "全部完成。"))
+                complete = True
                 break
             if finished2 > finished:
                 stalled, wait = 0, BASE_WAIT
@@ -241,10 +249,17 @@ class BatchPanel(ttk.Frame):
                 wait = min(MAX_WAIT, max(wait * 2, BASE_WAIT))
                 self.events.put(("log", f"本轮无进展，{wait:g} 秒后重试（连续 {stalled} 轮）。"))
                 if stalled >= 5:
-                    self.events.put(("log", f"连续 {stalled} 轮没有新进展（仍有 {pending2} 行待核对），已停止自动重试。"))
+                    final_notice = f"连续 {stalled} 轮没有新进展（仍有 {pending2} 行待核对），已停止自动重试。"
                     break
             self.stop_event.wait(wait)
-        self.events.put(("done", None))
+        if final_notice is None:
+            if self.stop_event.is_set():
+                final_notice = "已停止。已完成的行保存在断点里，可再点“开始批量查询”续跑。"
+            elif complete:
+                final_notice = "全部完成。"
+            else:
+                final_notice = "已结束。可再点“开始批量查询”从断点续跑。"
+        self.events.put(("done", final_notice))
 
     # ---------- 界面刷新 ----------
     def _poll(self) -> None:
@@ -260,15 +275,16 @@ class BatchPanel(ttk.Frame):
                 elif kind == "notice":
                     self.notice.set(payload)
                 elif kind == "done":
-                    self._finished()
+                    self._finished(payload)
         except Empty:
             pass
         self.after(120, self._poll)
 
-    def _finished(self) -> None:
+    def _finished(self, notice: str | None = None) -> None:
         self.start_btn.state(["!disabled"])
         self.stop_btn.state(["disabled"])
-        self.notice.set("已停止/结束。可再次点“开始批量查询”从断点续跑。")
+        if notice:
+            self.notice.set(notice)
 
     def _append_log(self, line: str) -> None:
         if self.log is None:

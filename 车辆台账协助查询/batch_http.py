@@ -37,12 +37,11 @@ from pathlib import Path
 from browser_policy import BrowserSessionError, origin
 from captcha_config import CaptchaConfig, CaptchaConfigError, load_config
 from captcha_solver import CaptchaError, make_solver
-from checkpoint import Checkpoint
-from controller import application_state
+from checkpoint import Checkpoint, application_state
 from operation_errors import Issue, OperationError
 from vehicle_data import parse_response, row_result, write_results
 from vehicle_parser import is_no_data_text
-from workflow import (FINAL, PENDING, check_records, issue_for_record, key_for,
+from vehicle_flow import (FINAL, PENDING, check_records, issue_for_record, key_for,
                       load_fingerprinted_rows, outcome, row_error, safe_target, validate_paths)
 
 ENTRY_URL = "https://info.vecc.org.cn/ve/vin/index"

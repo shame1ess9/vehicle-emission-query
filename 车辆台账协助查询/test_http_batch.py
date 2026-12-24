@@ -181,7 +181,7 @@ class HttpBatchTests(unittest.TestCase):
         ]})
         from batch_http import ENTRY_URL
         from checkpoint import Checkpoint
-        from workflow import load_fingerprinted_rows
+        from vehicle_flow import load_fingerprinted_rows
         digest, rows = load_fingerprinted_rows(source)
         db = Checkpoint(self.home / "progress", digest, ENTRY_URL)
         try:

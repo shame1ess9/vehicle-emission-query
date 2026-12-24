@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any
 
 from operation_errors import Issue, OperationError
+
+
+def application_state() -> Path:
+    """本机断点/进度目录（Windows 下放在 %LOCALAPPDATA%\\VehicleQueryDesk\\progress）。"""
+    return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "VehicleQueryDesk" / "progress"
 
 
 def file_digest(path: Path) -> str:

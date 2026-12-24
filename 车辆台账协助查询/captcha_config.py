@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
@@ -68,9 +69,16 @@ def _convert(name: str, value, default):
         raise CaptchaConfigError(f"验证码配置项 {name} 的取值无效") from None
 
 
+def default_config_path() -> Path:
+    """默认配置文件位置：源码运行在本文件旁；打包成 exe 后放在 exe 同目录。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().with_name(CONFIG_FILE)
+    return Path(__file__).resolve().with_name(CONFIG_FILE)
+
+
 def load_config(path: Path | None = None) -> CaptchaConfig:
     """读取配置：没有配置文件时使用默认值；配置文件格式错误时抛出 CaptchaConfigError。"""
-    config_path = path if path is not None else Path(__file__).resolve().with_name(CONFIG_FILE)
+    config_path = path if path is not None else default_config_path()
     if not config_path.is_file():
         return CaptchaConfig()
     try:
@@ -98,4 +106,4 @@ def load_config(path: Path | None = None) -> CaptchaConfig:
     return config
 
 
-__all__ = ["CaptchaConfig", "CaptchaConfigError", "CONFIG_FILE", "load_config"]
+__all__ = ["CaptchaConfig", "CaptchaConfigError", "CONFIG_FILE", "default_config_path", "load_config"]
